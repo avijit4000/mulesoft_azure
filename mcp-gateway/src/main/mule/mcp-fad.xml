@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+          http://www.mulesoft.org/schema/mule/core
+              https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+          http://www.mulesoft.org/schema/mule/http
+              https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+          http://www.mulesoft.org/schema/mule/ee/core
+              https://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- =================================================================
+         FAD (Financial/Analytical Data) MCP SERVER
+         Handles Model Context Protocol requests for financial and
+         analytical data queries and reports.
+         ================================================================= -->
+
+    <flow name="fad-mcp-listener-flow" doc:id="fad-mcp-listener-flow">
+        
+        <http:listener
+            config-ref="fad-mcp-listener-config"
+            path="/mcp"
+            allowedMethods="POST"
+            doc:name="FAD MCP Listener"
+            doc:id="fad-mcp-listener">
+            <http:response statusCode="#[vars.httpStatus default 200]" />
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[output application/json --- vars.errorPayload default {}]]]></http:body>
+            </http:error-response>
+        </http:listener>
+
+        <logger
+            level="INFO"
+            message="#['[FAD MCP] Inbound request | tool=' ++ (payload.params.name default 'unknown') ++ ' | user=' ++ (attributes.headers['x-user-email'] default 'unknown')]"
+            doc:name="Log Inbound Request"
+            doc:id="fad-log-inbound" />
+
+        <ee:transform doc:name="Extract Security Context" doc:id="fad-extract-sec-ctx">
+            <ee:variables>
+                <ee:set-variable variableName="userEmail"><![CDATA[#[attributes.headers['x-user-email'] default '']]]></ee:set-variable>
+                <ee:set-variable variableName="userRoles"><![CDATA[%dw 2.0
+output application/java
+---
+(attributes.headers['x-user-roles'] default "[]") as String | read("application/json")]]></ee:set-variable>
+                <ee:set-variable variableName="correlationId"><![CDATA[#[correlationId]]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <choice doc:name="Route by Tool Name" doc:id="fad-route-tool">
+            <when expression="#[payload.params.name == 'fad-query-financial']">
+                <flow-ref name="fad-query-financial-tool" doc:name="Query Financial" doc:id="fad-ref-fin" />
+            </when>
+            <when expression="#[payload.params.name == 'fad-get-analytics']">
+                <flow-ref name="fad-get-analytics-tool" doc:name="Get Analytics" doc:id="fad-ref-analytics" />
+            </when>
+            <when expression="#[payload.params.name == 'fad-get-forecasts']">
+                <flow-ref name="fad-get-forecasts-tool" doc:name="Get Forecasts" doc:id="fad-ref-fcst" />
+            </when>
+            <otherwise>
+                <ee:transform doc:name="Build 400 Unknown Tool" doc:id="fad-build-400">
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": false,
+    "error": {
+        "code": "UNKNOWN_TOOL",
+        "message": "Unknown FAD MCP tool: " ++ (payload.params.name default 'unknown'),
+        "user": vars.userEmail
+    },
+    "meta": {
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+                </ee:transform>
+            </otherwise>
+        </choice>
+
+        <logger
+            level="INFO"
+            message="#['[FAD MCP] Response sent | user=' ++ vars.userEmail ++ ' | tool=' ++ (payload.params.name default 'unknown')]"
+            doc:name="Log Response"
+            doc:id="fad-log-response" />
+
+    </flow>
+
+    <!-- Query Financial Data -->
+    <sub-flow name="fad-query-financial-tool" doc:id="fad-query-financial">
+        <ee:transform doc:name="Build Response" doc:id="fad-build-fin-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "financialData": {
+            "currency": "USD",
+            "period": "Q2 2024",
+            "revenue": 12500000,
+            "operatingExpenses": 8000000,
+            "netIncome": 4500000,
+            "operatingMargin": 0.36,
+            "cashFlow": 3200000
+        }
+    },
+    "meta": {
+        "executionTimeMs": 234,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- Get Analytics -->
+    <sub-flow name="fad-get-analytics-tool" doc:id="fad-get-analytics">
+        <ee:transform doc:name="Build Response" doc:id="fad-build-analytics-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "analytics": {
+            "revenueGrowth": 0.15,
+            "customerAcquisitionCost": 450,
+            "lifeTimeValue": 12000,
+            "churnRate": 0.08,
+            "repeatPurchaseRate": 0.62,
+            "topProductsByRevenue": [
+                {"productId": "PROD-001", "revenue": 3200000},
+                {"productId": "PROD-002", "revenue": 2800000}
+            ]
+        }
+    },
+    "meta": {
+        "executionTimeMs": 189,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- Get Forecasts -->
+    <sub-flow name="fad-get-forecasts-tool" doc:id="fad-get-forecasts">
+        <ee:transform doc:name="Build Response" doc:id="fad-build-fcst-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "forecasts": {
+            "forecastPeriod": "Q3-Q4 2024",
+            "projectedRevenue": 13200000,
+            "projectedNetIncome": 4800000,
+            "confidence": 0.87,
+            "riskFactors": ["market-volatility", "supply-chain"],
+            "recommendations": [
+                "Increase marketing budget for Q3",
+                "Optimize operational costs"
+            ]
+        }
+    },
+    "meta": {
+        "executionTimeMs": 456,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+</mule>

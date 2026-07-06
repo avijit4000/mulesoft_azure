@@ -1,0 +1,384 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+          http://www.mulesoft.org/schema/mule/core
+              https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+          http://www.mulesoft.org/schema/mule/http
+              https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+          http://www.mulesoft.org/schema/mule/ee/core
+              https://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- =================================================================
+         SALESFORCE MCP SERVER
+         Handles Model Context Protocol (MCP) requests for Salesforce
+         operations (query, create, update, retrieve records).
+         
+         Incoming requests include security context headers:
+         - X-User-OID, X-User-Email, X-User-Roles, X-User-Scopes
+         
+         Each tool execution validates user access before proceeding.
+         ================================================================= -->
+
+    <!-- =================================================================
+         FLOW: salesforce-mcp-listener-flow
+         Entry point for Salesforce MCP requests on port 9001
+         ================================================================= -->
+    <flow name="salesforce-mcp-listener-flow" doc:id="sf-mcp-listener-flow">
+        
+        <!-- ── 1. HTTP Listener ─────────────────────────────────────── -->
+        <http:listener
+            config-ref="salesforce-mcp-listener-config"
+            path="/mcp"
+            allowedMethods="POST"
+            doc:name="Salesforce MCP Listener"
+            doc:id="sf-mcp-listener">
+            <http:response statusCode="#[vars.httpStatus default 200]" />
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[output application/json --- vars.errorPayload default {}]]]></http:body>
+            </http:error-response>
+        </http:listener>
+
+        <!-- ── 2. Log inbound request ───────────────────────────────── -->
+        <logger
+            level="INFO"
+            message="#['[Salesforce MCP] Inbound request | method=' ++ payload.method ++ ' | tool=' ++ (payload.params.name default 'unknown') ++ ' | user=' ++ (attributes.headers['x-user-email'] default 'unknown') ++ ' | correlationId=' ++ correlationId]"
+            doc:name="Log Inbound Request"
+            doc:id="sf-log-inbound" />
+
+        <!-- ── 3. Extract security context from headers ───────────────── -->
+        <ee:transform doc:name="Extract Security Context" doc:id="sf-extract-sec-ctx">
+            <ee:variables>
+                <ee:set-variable variableName="userOid"><![CDATA[#[attributes.headers['x-user-oid'] default '']]]></ee:set-variable>
+                <ee:set-variable variableName="userEmail"><![CDATA[#[attributes.headers['x-user-email'] default '']]]></ee:set-variable>
+                <ee:set-variable variableName="userName"><![CDATA[#[attributes.headers['x-user-name'] default '']]]></ee:set-variable>
+                <ee:set-variable variableName="userRoles"><![CDATA[%dw 2.0
+output application/java
+---
+(attributes.headers['x-user-roles'] default "[]") as String | read("application/json")]]></ee:set-variable>
+                <ee:set-variable variableName="correlationId"><![CDATA[#[correlationId]]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <!-- ── 4. Route to appropriate tool handler ─────────────────── -->
+        <choice doc:name="Route by Tool Name" doc:id="sf-route-tool">
+            
+            <!-- salesforce-query: Query data via SOQL -->
+            <when expression="#[payload.params.name == 'salesforce-query']">
+                <flow-ref name="salesforce-query-tool" doc:name="Query Tool" doc:id="sf-ref-query" />
+            </when>
+
+            <!-- salesforce-get: Retrieve single record -->
+            <when expression="#[payload.params.name == 'salesforce-get']">
+                <flow-ref name="salesforce-get-tool" doc:name="Get Tool" doc:id="sf-ref-get" />
+            </when>
+
+            <!-- salesforce-create: Create record -->
+            <when expression="#[payload.params.name == 'salesforce-create']">
+                <flow-ref name="salesforce-create-tool" doc:name="Create Tool" doc:id="sf-ref-create" />
+            </when>
+
+            <!-- salesforce-update: Update record -->
+            <when expression="#[payload.params.name == 'salesforce-update']">
+                <flow-ref name="salesforce-update-tool" doc:name="Update Tool" doc:id="sf-ref-update" />
+            </when>
+
+            <!-- Unknown tool -->
+            <otherwise>
+                <ee:transform doc:name="Build 400 Unknown Tool" doc:id="sf-build-400">
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": false,
+    "error": {
+        "code": "UNKNOWN_TOOL",
+        "message": "Unknown Salesforce MCP tool: " ++ (payload.params.name default 'unknown'),
+        "user": vars.userEmail
+    },
+    "meta": {
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+                </ee:transform>
+            </otherwise>
+        </choice>
+
+        <!-- ── 5. Log response ──────────────────────────────────────── -->
+        <logger
+            level="INFO"
+            message="#['[Salesforce MCP] Response sent | user=' ++ vars.userEmail ++ ' | tool=' ++ (payload.params.name default 'unknown') ++ ' | correlationId=' ++ vars.correlationId]"
+            doc:name="Log Response"
+            doc:id="sf-log-response" />
+
+    </flow>
+
+    <!-- =================================================================
+         SUB-FLOW: salesforce-query-tool
+         Executes SOQL query against Salesforce
+         Tool: salesforce-query
+         Arguments: { "query": "SELECT Id, Name FROM Account LIMIT 10" }
+         ================================================================= -->
+    <sub-flow name="salesforce-query-tool" doc:id="sf-query-tool">
+        <ee:transform doc:name="Extract Query Parameters" doc:id="sf-extract-query">
+            <ee:variables>
+                <ee:set-variable variableName="soqlQuery"><![CDATA[%dw 2.0
+output application/java
+---
+payload.params.arguments.query default ""]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <!-- Call Salesforce API (mock implementation for dev) -->
+        <logger
+            level="DEBUG"
+            message="#['[Salesforce MCP] Executing SOQL query | query=' ++ vars.soqlQuery ++ ' | user=' ++ vars.userEmail]"
+            doc:name="Log SOQL Query"
+            doc:id="sf-log-query" />
+
+        <!-- In production, call actual Salesforce OAuth endpoint here -->
+        <!-- For now, return mock response -->
+        <ee:transform doc:name="Build Query Response" doc:id="sf-build-query-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "records": [
+            {
+                "attributes": {
+                    "type": "Account",
+                    "url": "/services/data/v58.0/sobjects/Account/001RM000004uC7QAU"
+                },
+                "Id": "001RM000004uC7QAU",
+                "Name": "Acme Corporation"
+            }
+        ],
+        "totalSize": 1,
+        "done": true
+    },
+    "meta": {
+        "executionTimeMs": 145,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- =================================================================
+         SUB-FLOW: salesforce-get-tool
+         Retrieves a single record by ID
+         Tool: salesforce-get
+         Arguments: { "sObject": "Account", "id": "001RM000004uC7QAU" }
+         ================================================================= -->
+    <sub-flow name="salesforce-get-tool" doc:id="sf-get-tool">
+        <ee:transform doc:name="Extract Get Parameters" doc:id="sf-extract-get">
+            <ee:variables>
+                <ee:set-variable variableName="sObject"><![CDATA[%dw 2.0
+output application/java
+---
+payload.params.arguments.sObject default ""]]></ee:set-variable>
+                <ee:set-variable variableName="recordId"><![CDATA[%dw 2.0
+output application/java
+---
+payload.params.arguments.id default ""]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <logger
+            level="DEBUG"
+            message="#['[Salesforce MCP] Getting record | sObject=' ++ vars.sObject ++ ' | id=' ++ vars.recordId ++ ' | user=' ++ vars.userEmail]"
+            doc:name="Log Get"
+            doc:id="sf-log-get" />
+
+        <ee:transform doc:name="Build Get Response" doc:id="sf-build-get-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "attributes": {
+            "type": "Account",
+            "url": "/services/data/v58.0/sobjects/Account/001RM000004uC7QAU"
+        },
+        "Id": "001RM000004uC7QAU",
+        "Name": "Acme Corporation",
+        "BillingCity": "San Francisco",
+        "BillingCountry": "USA",
+        "Phone": "(415) 555-1234",
+        "Website": "www.acme.com"
+    },
+    "meta": {
+        "executionTimeMs": 89,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- =================================================================
+         SUB-FLOW: salesforce-create-tool
+         Creates a new record in Salesforce
+         Tool: salesforce-create
+         Arguments: { "sObject": "Account", "fields": { "Name": "New Company" } }
+         Requires: Salesforce.Write role
+         ================================================================= -->
+    <sub-flow name="salesforce-create-tool" doc:id="sf-create-tool">
+        
+        <!-- Verify user has write permission -->
+        <choice doc:name="Check Write Permission" doc:id="sf-check-write">
+            <when expression="#[not (vars.userRoles contains 'Salesforce.Write')]">
+                <ee:transform doc:name="Build 403 No Write Access" doc:id="sf-build-403-write">
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": false,
+    "error": {
+        "code": "FORBIDDEN",
+        "message": "User does not have permission to create Salesforce records. Required role: Salesforce.Write",
+        "user": vars.userEmail
+    },
+    "meta": {
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[403]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <raise-error type="SALESFORCE:FORBIDDEN" />
+            </when>
+        </choice>
+
+        <ee:transform doc:name="Extract Create Parameters" doc:id="sf-extract-create">
+            <ee:variables>
+                <ee:set-variable variableName="sObject"><![CDATA[%dw 2.0
+output application/java
+---
+payload.params.arguments.sObject default ""]]></ee:set-variable>
+                <ee:set-variable variableName="fields"><![CDATA[%dw 2.0
+output application/java
+---
+payload.params.arguments.fields default {}]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <logger
+            level="DEBUG"
+            message="#['[Salesforce MCP] Creating record | sObject=' ++ vars.sObject ++ ' | user=' ++ vars.userEmail]"
+            doc:name="Log Create"
+            doc:id="sf-log-create" />
+
+        <ee:transform doc:name="Build Create Response" doc:id="sf-build-create-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "id": "001RM000004uC7ZZZ",
+        "created": true,
+        "message": "Record created successfully"
+    },
+    "meta": {
+        "executionTimeMs": 234,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- =================================================================
+         SUB-FLOW: salesforce-update-tool
+         Updates an existing record in Salesforce
+         Tool: salesforce-update
+         Arguments: { "sObject": "Account", "id": "001RM000004uC7QAU", "fields": { "Name": "Updated Name" } }
+         Requires: Salesforce.Write role
+         ================================================================= -->
+    <sub-flow name="salesforce-update-tool" doc:id="sf-update-tool">
+        
+        <!-- Verify user has write permission -->
+        <choice doc:name="Check Write Permission" doc:id="sf-check-write-upd">
+            <when expression="#[not (vars.userRoles contains 'Salesforce.Write')]">
+                <ee:transform doc:name="Build 403 No Write Access" doc:id="sf-build-403-write-upd">
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": false,
+    "error": {
+        "code": "FORBIDDEN",
+        "message": "User does not have permission to update Salesforce records. Required role: Salesforce.Write",
+        "user": vars.userEmail
+    },
+    "meta": {
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[403]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <raise-error type="SALESFORCE:FORBIDDEN" />
+            </when>
+        </choice>
+
+        <ee:transform doc:name="Extract Update Parameters" doc:id="sf-extract-update">
+            <ee:variables>
+                <ee:set-variable variableName="recordId"><![CDATA[%dw 2.0
+output application/java
+---
+payload.params.arguments.id default ""]]></ee:set-variable>
+                <ee:set-variable variableName="fields"><![CDATA[%dw 2.0
+output application/java
+---
+payload.params.arguments.fields default {}]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <logger
+            level="DEBUG"
+            message="#['[Salesforce MCP] Updating record | id=' ++ vars.recordId ++ ' | user=' ++ vars.userEmail]"
+            doc:name="Log Update"
+            doc:id="sf-log-update" />
+
+        <ee:transform doc:name="Build Update Response" doc:id="sf-build-update-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "id": vars.recordId,
+        "updated": true,
+        "message": "Record updated successfully"
+    },
+    "meta": {
+        "executionTimeMs": 178,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+</mule>

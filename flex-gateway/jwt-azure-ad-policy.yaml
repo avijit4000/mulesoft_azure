@@ -1,0 +1,83 @@
+# =============================================================================
+# Flex Gateway — JWT Validation Policy for Azure AD
+# =============================================================================
+# Apply this policy to the Agent Fabric API instance in Anypoint API Manager.
+# It validates every incoming Bearer token against the Azure AD JWKS endpoint,
+# enforces issuer / audience / scope claims, and propagates identity headers
+# downstream before the request reaches the MuleSoft Agent Fabric broker.
+#
+# Reference: https://docs.mulesoft.com/gateway/latest/policies-included-jwt-validation
+# =============================================================================
+
+apiVersion: gateway.mulesoft.com/v1alpha1
+kind: ApiInstance
+metadata:
+  name: agent-fabric-jwt-policy
+  namespace: flex-gateway
+spec:
+  address: http://0.0.0.0:8081
+  services:
+    upstream:
+      address: http://mulesoft-agent-fabric:8081
+      routes:
+        - config:
+            destinationPath: /agent-fabric
+
+---
+apiVersion: gateway.mulesoft.com/v1alpha1
+kind: PolicyBinding
+metadata:
+  name: jwt-azure-ad-validation
+  namespace: flex-gateway
+spec:
+  targetRef:
+    name: agent-fabric-jwt-policy
+  policyRef:
+    name: jwt-validation
+    namespace: flex-gateway
+  config:
+    # -------------------------------------------------------------------------
+    # Azure AD JWKS endpoint for RS256 signature verification
+    # Replace {tenantId} with your Azure AD Tenant ID at deploy time via
+    # the property placeholder ${azure.ad.jwksUri}
+    # -------------------------------------------------------------------------
+    jwksUrl: "${azure.ad.jwksUri}"
+    # e.g. https://login.microsoftonline.com/{tenantId}/discovery/v2.0/keys
+
+    # Token expiry validation
+    validateTokenExpiry: true
+    clockSkewInSeconds: 60
+
+    # -------------------------------------------------------------------------
+    # Claim validations
+    # -------------------------------------------------------------------------
+    # Expected issuer — Azure AD v2 endpoint
+    # e.g. https://login.microsoftonline.com/{tenantId}/v2.0
+    validateIssuer: true
+    mandatoryIssuerClaims: "${azure.ad.issuer}"
+
+    # Expected audience — Application ID URI registered in Azure AD
+    # e.g. api://{clientId}
+    validateAudience: true
+    mandatoryAudienceClaims: "${azure.ad.audience}"
+
+    # Signing method
+    jwtKeyOrigin: JWKS
+    textKey: ""
+    jwksServiceTimeToLive: 3600    # cache JWKS for 1 hour (seconds)
+    jwksServiceConnectionTimeout: 10000  # ms
+
+    # -------------------------------------------------------------------------
+    # Security context propagation — extract Azure AD claims and forward as
+    # HTTP headers so the Agent Fabric and MCP servers receive full user context
+    # without re-validating the token on every hop.
+    # -------------------------------------------------------------------------
+    headerNameForOid: "X-User-OID"                   # Azure Object ID (oid)
+    headerNameForSub: "X-User-Subject"                # Subject (sub)
+    headerNameForName: "X-User-Name"                  # Display name (name)
+    headerNameForEmail: "X-User-Email"                # UPN / email (preferred_username)
+    headerNameForRoles: "X-User-Roles"                # App roles (roles)
+    headerNameForScopes: "X-User-Scopes"              # Delegated scopes (scp)
+    headerNameForTenantId: "X-Azure-Tenant-ID"        # Tenant ID (tid)
+
+  order: 1   # apply before any other policies

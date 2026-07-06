@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:tls="http://www.mulesoft.org/schema/mule/tls"
+      xsi:schemaLocation="
+          http://www.mulesoft.org/schema/mule/core
+              https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+          http://www.mulesoft.org/schema/mule/http
+              https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+          http://www.mulesoft.org/schema/mule/tls
+              https://www.mulesoft.org/schema/mule/tls/current/mule-tls.xsd">
+
+    <!-- =========================================================
+         PROPERTY PLACEHOLDERS
+         ========================================================= -->
+    <configuration-properties
+        file="config-${mule.env}.yaml"
+        doc:name="Environment Properties"
+        doc:id="env-props" />
+
+    <!-- =========================================================
+         HTTP LISTENER — MCP Gateway inbound endpoint
+         Accepts MCP tool-call requests from the Agent Fabric on
+         port 8082 (distinct from the Agent Fabric's 8081).
+         ========================================================= -->
+    <http:listener-config
+        name="mcp-gateway-listener-config"
+        doc:name="MCP Gateway HTTP Listener"
+        doc:id="mcp-gw-listener">
+        <http:listener-connection
+            host="0.0.0.0"
+            port="${http.port}"
+            protocol="HTTPS">
+            <tls:context>
+                <tls:key-store
+                    type="jks"
+                    path="${tls.keystore.path}"
+                    keyPassword="${tls.keystore.keyPassword}"
+                    password="${tls.keystore.password}" />
+            </tls:context>
+        </http:listener-connection>
+    </http:listener-config>
+
+    <!-- =========================================================
+         HTTP REQUEST CONFIGS — Backend MCP Servers
+         Each MCP server gets its own request configuration so
+         that the X-User-* security-context headers and any
+         server-specific auth can be applied independently.
+         ========================================================= -->
+
+    <!-- Salesforce MCP Server -->
+    <http:request-config
+        name="salesforce-mcp-request-config"
+        doc:name="Salesforce MCP Request Config"
+        doc:id="sf-mcp-req">
+        <http:request-connection
+            protocol="HTTPS"
+            host="${salesforce.mcp.host}"
+            port="${salesforce.mcp.port}" />
+    </http:request-config>
+
+    <!-- SAP MCP Server -->
+    <http:request-config
+        name="sap-mcp-request-config"
+        doc:name="SAP MCP Request Config"
+        doc:id="sap-mcp-req">
+        <http:request-connection
+            protocol="HTTPS"
+            host="${sap.mcp.host}"
+            port="${sap.mcp.port}" />
+    </http:request-config>
+
+    <!-- FAD MCP Server -->
+    <http:request-config
+        name="fad-mcp-request-config"
+        doc:name="FAD MCP Request Config"
+        doc:id="fad-mcp-req">
+        <http:request-connection
+            protocol="HTTPS"
+            host="${fad.mcp.host}"
+            port="${fad.mcp.port}" />
+    </http:request-config>
+
+    <!-- Salsify MCP Server -->
+    <http:request-config
+        name="salsify-mcp-request-config"
+        doc:name="Salsify MCP Request Config"
+        doc:id="salsify-mcp-req">
+        <http:request-connection
+            protocol="HTTPS"
+            host="${salsify.mcp.host}"
+            port="${salsify.mcp.port}" />
+    </http:request-config>
+
+    <!-- Azure AD JWKS / Token endpoint (used for introspection if needed) -->
+    <http:request-config
+        name="azure-ad-request-config"
+        doc:name="Azure AD HTTP Request Config"
+        doc:id="azure-ad-req">
+        <http:request-connection
+            protocol="HTTPS"
+            host="login.microsoftonline.com"
+            port="443" />
+    </http:request-config>
+
+    <!-- =========================================================
+         MCP SERVER LISTENERS
+         Individual MCP servers listening on separate ports
+         ========================================================= -->
+
+    <!-- Salesforce MCP Server Listener (port 9001) -->
+    <http:listener-config
+        name="salesforce-mcp-listener-config"
+        doc:name="Salesforce MCP Listener Config"
+        doc:id="sf-mcp-listener-cfg">
+        <http:listener-connection
+            host="0.0.0.0"
+            port="9001"
+            protocol="HTTPS">
+            <tls:context>
+                <tls:key-store
+                    type="jks"
+                    path="${tls.keystore.path}"
+                    keyPassword="${tls.keystore.keyPassword}"
+                    password="${tls.keystore.password}" />
+            </tls:context>
+        </http:listener-connection>
+    </http:listener-config>
+
+    <!-- SAP MCP Server Listener (port 9002) -->
+    <http:listener-config
+        name="sap-mcp-listener-config"
+        doc:name="SAP MCP Listener Config"
+        doc:id="sap-mcp-listener-cfg">
+        <http:listener-connection
+            host="0.0.0.0"
+            port="9002"
+            protocol="HTTPS">
+            <tls:context>
+                <tls:key-store
+                    type="jks"
+                    path="${tls.keystore.path}"
+                    keyPassword="${tls.keystore.keyPassword}"
+                    password="${tls.keystore.password}" />
+            </tls:context>
+        </http:listener-connection>
+    </http:listener-config>
+
+    <!-- FAD MCP Server Listener (port 9003) -->
+    <http:listener-config
+        name="fad-mcp-listener-config"
+        doc:name="FAD MCP Listener Config"
+        doc:id="fad-mcp-listener-cfg">
+        <http:listener-connection
+            host="0.0.0.0"
+            port="9003"
+            protocol="HTTPS">
+            <tls:context>
+                <tls:key-store
+                    type="jks"
+                    path="${tls.keystore.path}"
+                    keyPassword="${tls.keystore.keyPassword}"
+                    password="${tls.keystore.password}" />
+            </tls:context>
+        </http:listener-connection>
+    </http:listener-config>
+
+    <!-- Salsify MCP Server Listener (port 9004) -->
+    <http:listener-config
+        name="salsify-mcp-listener-config"
+        doc:name="Salsify MCP Listener Config"
+        doc:id="salsify-mcp-listener-cfg">
+        <http:listener-connection
+            host="0.0.0.0"
+            port="9004"
+            protocol="HTTPS">
+            <tls:context>
+                <tls:key-store
+                    type="jks"
+                    path="${tls.keystore.path}"
+                    keyPassword="${tls.keystore.keyPassword}"
+                    password="${tls.keystore.password}" />
+            </tls:context>
+        </http:listener-connection>
+    </http:listener-config>
+
+</mule>

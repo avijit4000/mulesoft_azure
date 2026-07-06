@@ -1,0 +1,250 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+          http://www.mulesoft.org/schema/mule/core
+              https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+          http://www.mulesoft.org/schema/mule/http
+              https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+          http://www.mulesoft.org/schema/mule/ee/core
+              https://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- =================================================================
+         SAP MCP SERVER
+         Handles Model Context Protocol (MCP) requests for SAP operations
+         (query customers, orders, invoices; create purchase orders).
+         ================================================================= -->
+
+    <flow name="sap-mcp-listener-flow" doc:id="sap-mcp-listener-flow">
+        
+        <http:listener
+            config-ref="sap-mcp-listener-config"
+            path="/mcp"
+            allowedMethods="POST"
+            doc:name="SAP MCP Listener"
+            doc:id="sap-mcp-listener">
+            <http:response statusCode="#[vars.httpStatus default 200]" />
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[output application/json --- vars.errorPayload default {}]]]></http:body>
+            </http:error-response>
+        </http:listener>
+
+        <logger
+            level="INFO"
+            message="#['[SAP MCP] Inbound request | tool=' ++ (payload.params.name default 'unknown') ++ ' | user=' ++ (attributes.headers['x-user-email'] default 'unknown')]"
+            doc:name="Log Inbound Request"
+            doc:id="sap-log-inbound" />
+
+        <ee:transform doc:name="Extract Security Context" doc:id="sap-extract-sec-ctx">
+            <ee:variables>
+                <ee:set-variable variableName="userEmail"><![CDATA[#[attributes.headers['x-user-email'] default '']]]></ee:set-variable>
+                <ee:set-variable variableName="userRoles"><![CDATA[%dw 2.0
+output application/java
+---
+(attributes.headers['x-user-roles'] default "[]") as String | read("application/json")]]></ee:set-variable>
+                <ee:set-variable variableName="correlationId"><![CDATA[#[correlationId]]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <choice doc:name="Route by Tool Name" doc:id="sap-route-tool">
+            <when expression="#[payload.params.name == 'sap-query-customers']">
+                <flow-ref name="sap-query-customers-tool" doc:name="Query Customers" doc:id="sap-ref-cust" />
+            </when>
+            <when expression="#[payload.params.name == 'sap-query-orders']">
+                <flow-ref name="sap-query-orders-tool" doc:name="Query Orders" doc:id="sap-ref-orders" />
+            </when>
+            <when expression="#[payload.params.name == 'sap-query-invoices']">
+                <flow-ref name="sap-query-invoices-tool" doc:name="Query Invoices" doc:id="sap-ref-inv" />
+            </when>
+            <when expression="#[payload.params.name == 'sap-create-order']">
+                <flow-ref name="sap-create-order-tool" doc:name="Create Order" doc:id="sap-ref-create-order" />
+            </when>
+            <otherwise>
+                <ee:transform doc:name="Build 400 Unknown Tool" doc:id="sap-build-400">
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": false,
+    "error": {
+        "code": "UNKNOWN_TOOL",
+        "message": "Unknown SAP MCP tool: " ++ (payload.params.name default 'unknown'),
+        "user": vars.userEmail
+    },
+    "meta": {
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+                </ee:transform>
+            </otherwise>
+        </choice>
+
+        <logger
+            level="INFO"
+            message="#['[SAP MCP] Response sent | user=' ++ vars.userEmail ++ ' | tool=' ++ (payload.params.name default 'unknown')]"
+            doc:name="Log Response"
+            doc:id="sap-log-response" />
+
+    </flow>
+
+    <!-- Query Customers -->
+    <sub-flow name="sap-query-customers-tool" doc:id="sap-query-customers">
+        <ee:transform doc:name="Build Response" doc:id="sap-build-cust-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "customers": [
+            {
+                "customerId": "CUST-00001",
+                "name": "ABC Trading GmbH",
+                "country": "Germany",
+                "status": "Active"
+            },
+            {
+                "customerId": "CUST-00002",
+                "name": "XYZ International Ltd",
+                "country": "UK",
+                "status": "Active"
+            }
+        ],
+        "totalRecords": 2
+    },
+    "meta": {
+        "executionTimeMs": 156,
+        "recordsReturned": 2,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- Query Orders -->
+    <sub-flow name="sap-query-orders-tool" doc:id="sap-query-orders">
+        <ee:transform doc:name="Build Response" doc:id="sap-build-orders-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "orders": [
+            {
+                "orderId": "PO-2024-001",
+                "customerId": "CUST-00001",
+                "orderDate": "2024-07-01",
+                "amount": 15000.00,
+                "currency": "EUR",
+                "status": "Confirmed"
+            },
+            {
+                "orderId": "PO-2024-002",
+                "customerId": "CUST-00002",
+                "orderDate": "2024-07-02",
+                "amount": 8500.00,
+                "currency": "GBP",
+                "status": "Processing"
+            }
+        ],
+        "totalRecords": 2
+    },
+    "meta": {
+        "executionTimeMs": 198,
+        "recordsReturned": 2,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- Query Invoices -->
+    <sub-flow name="sap-query-invoices-tool" doc:id="sap-query-invoices">
+        <ee:transform doc:name="Build Response" doc:id="sap-build-inv-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "invoices": [
+            {
+                "invoiceId": "INV-2024-001",
+                "orderId": "PO-2024-001",
+                "amount": 15000.00,
+                "dueDate": "2024-08-01",
+                "status": "Issued"
+            }
+        ],
+        "totalRecords": 1
+    },
+    "meta": {
+        "executionTimeMs": 134,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- Create Order (requires SAP.Write role) -->
+    <sub-flow name="sap-create-order-tool" doc:id="sap-create-order">
+        <choice doc:name="Check Write Permission" doc:id="sap-check-write">
+            <when expression="#[not (vars.userRoles contains 'SAP.Write')]">
+                <ee:transform doc:name="Build 403" doc:id="sap-build-403">
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": false,
+    "error": {
+        "code": "FORBIDDEN",
+        "message": "User does not have permission to create SAP orders. Required role: SAP.Write",
+        "user": vars.userEmail
+    },
+    "meta": {
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[403]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <raise-error type="SAP:FORBIDDEN" />
+            </when>
+        </choice>
+
+        <ee:transform doc:name="Build Response" doc:id="sap-build-create-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "orderId": "PO-2024-999",
+        "created": true,
+        "message": "Purchase order created successfully"
+    },
+    "meta": {
+        "executionTimeMs": 267,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+</mule>

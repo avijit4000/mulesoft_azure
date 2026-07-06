@@ -1,0 +1,131 @@
+{
+  "main": "agent-network.yaml",
+  "name": "orch",
+  "classifier": "agent-network",
+  "organizationId": "70a8c4f6-b5ce-4351-a9f4-93663036fef4",
+  "descriptorVersion": "1.0.0",
+  "tags": [
+    "orchestration",
+    "llm",
+    "sso",
+    "oidc",
+    "saml",
+    "mcp",
+    "agent-fabric",
+    "enterprise",
+    "agent-network"
+  ],
+  "groupId": "70a8c4f6-b5ce-4351-a9f4-93663036fef4",
+  "assetId": "orch",
+  "version": "1.0.0",
+  "dependencies": [],
+  "metadata": {
+    "variables": {
+      "ingressgw": {
+        "url": {
+          "description": "Ingress Gateway base URL for the MuleSoft Agent Fabric endpoint (e.g., https://your-ingress-gateway.example.com)",
+          "default": "",
+          "secret": false
+        }
+      },
+      "mcp": {
+        "gateway": {
+          "url": {
+            "description": "MCP Gateway Layer URL — the central MCP routing gateway that dispatches requests to the Salesforce, SAP, FAD, and Salsify MCP servers (e.g., https://your-mcp-gateway.example.com)",
+            "default": "",
+            "secret": false
+          }
+        }
+      },
+      "salesforce": {
+        "mcp": {
+          "url": {
+            "description": "Salesforce MCP Server URL — the endpoint of the Salesforce CRM MCP server (e.g., https://your-salesforce-mcp.example.com)",
+            "default": "",
+            "secret": false
+          }
+        }
+      },
+      "sap": {
+        "mcp": {
+          "url": {
+            "description": "SAP MCP Server URL — the endpoint of the SAP ERP MCP server (e.g., https://your-sap-mcp.example.com)",
+            "default": "",
+            "secret": false
+          }
+        }
+      },
+      "fad": {
+        "mcp": {
+          "url": {
+            "description": "FAD MCP Server URL — the endpoint of the FAD financial/analytical MCP server (e.g., https://your-fad-mcp.example.com)",
+            "default": "",
+            "secret": false
+          }
+        }
+      },
+      "salsify": {
+        "mcp": {
+          "url": {
+            "description": "Salsify MCP Server URL — the endpoint of the Salsify PIM MCP server (e.g., https://your-salsify-mcp.example.com)",
+            "default": "",
+            "secret": false
+          }
+        }
+      },
+      "openai": {
+        "apiKey": {
+          "description": "OpenAI API Key for the MuleSoft Agent Fabric's internal GPT-4o reasoning engine",
+          "default": "",
+          "secret": true
+        }
+      },
+      "azure": {
+        "ad": {
+          "tenantId": {
+            "description": "Azure AD Tenant ID (Directory ID) — used to build the OIDC discovery and JWKS endpoint URLs (e.g., xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)",
+            "default": "",
+            "secret": false
+          },
+          "clientId": {
+            "description": "Azure AD Application (Client) ID registered for this orchestration API",
+            "default": "",
+            "secret": false
+          },
+          "clientSecret": {
+            "description": "Azure AD Client Secret for the registered application (used for server-to-server token exchange if needed)",
+            "default": "",
+            "secret": true
+          },
+          "audience": {
+            "description": "Expected audience (aud) claim in the Azure AD JWT — typically the Application ID URI (e.g., api://xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)",
+            "default": "",
+            "secret": false
+          },
+          "jwksUri": {
+            "description": "Azure AD JWKS URI for JWT signature validation — typically https://login.microsoftonline.com/{tenantId}/discovery/v2.0/keys",
+            "default": "",
+            "secret": false
+          },
+          "issuer": {
+            "description": "Expected issuer (iss) claim — typically https://login.microsoftonline.com/{tenantId}/v2.0 or https://sts.windows.net/{tenantId}/",
+            "default": "",
+            "secret": false
+          },
+          "scope": {
+            "description": "Required OAuth2 scope(s) that users must have to call the orchestration API (e.g., AgentFabric.Read AgentFabric.Write)",
+            "default": "",
+            "secret": false
+          }
+        }
+      },
+      "flexgw": {
+        "url": {
+          "description": "Flex Gateway base URL — the ingress layer that terminates TLS and applies JWT validation policy before forwarding to the Agent Fabric",
+          "default": "",
+          "secret": false
+        }
+      }
+    }
+  }
+}

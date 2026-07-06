@@ -1,0 +1,269 @@
+schemaVersion: 1.0.0
+label: LLM Orchestration Agent Fabric
+
+brokers:
+    mulesoft-agent-fabric:
+        card:
+            protocolVersion: 0.3.0
+            name: MuleSoft Agent Fabric
+            description: >
+                MuleSoft Agent Fabric that receives authenticated requests from LLM clients
+                (ChatGPT, Claude, Copilot) carrying a JWT/Access Token issued by the
+                Identity Provider (OIDC/SAML SSO). Performs Agent Orchestration, Prompt
+                Routing, Policy Enforcement, and Security Context Propagation before
+                forwarding requests to enterprise MCP servers (Salesforce, SAP, FAD,
+                Salsify) through the MCP Gateway Layer.
+            url: ${ingressgw.url}/agent-fabric
+            capabilities:
+                pushNotifications: true
+            version: 1.0.0
+            securitySchemes:
+                ssoToken:
+                    type: http
+                    scheme: bearer
+                    bearerFormat: JWT
+                    description: >
+                        JWT/Access Token issued by the Identity Provider after the user
+                        authenticates via SSO (OIDC/SAML). The MuleSoft Agent Fabric
+                        validates this token, enforces policies, and propagates the
+                        security context to all downstream MCP servers via the MCP
+                        Gateway Layer.
+            defaultInputModes:
+                - application/json
+                - text/plain
+            defaultOutputModes:
+                - application/json
+                - text/plain
+            skills:
+                - id: query-salesforce
+                  name: Query Salesforce
+                  description: >
+                      Retrieve or update CRM data in Salesforce on behalf of the
+                      authenticated user. Security context from the SSO JWT/Access Token
+                      is validated, policies are enforced, and the identity context is
+                      propagated to the Salesforce MCP Server via the MCP Gateway Layer.
+                  examples:
+                      - Show me the top 10 open opportunities in Salesforce.
+                      - What are the recent cases logged by customer ACME Corp?
+                  inputModes:
+                      - application/json
+                      - text/plain
+                  outputModes:
+                      - application/json
+                  tags:
+                      - salesforce
+                      - crm
+                      - mcp
+
+                - id: query-sap
+                  name: Query SAP
+                  description: >
+                      Retrieve ERP data from the SAP system on behalf of the authenticated
+                      user. Security context from the SSO JWT/Access Token is validated,
+                      policies are enforced, and the identity context is propagated to the
+                      SAP MCP Server via the MCP Gateway Layer.
+                  examples:
+                      - What are the open purchase orders in SAP for this quarter?
+                      - Get the current inventory levels for product SKU-12345 from SAP.
+                  inputModes:
+                      - application/json
+                      - text/plain
+                  outputModes:
+                      - application/json
+                  tags:
+                      - sap
+                      - erp
+                      - mcp
+
+                - id: query-fad
+                  name: Query FAD
+                  description: >
+                      Retrieve financial and analytical data from the FAD system on behalf
+                      of the authenticated user. Security context from the SSO JWT/Access
+                      Token is validated, policies are enforced, and the identity context
+                      is propagated to the FAD MCP Server via the MCP Gateway Layer.
+                  examples:
+                      - Pull the Q3 budget vs actuals report from FAD.
+                      - What is the current financial forecast for the EMEA region?
+                  inputModes:
+                      - application/json
+                      - text/plain
+                  outputModes:
+                      - application/json
+                  tags:
+                      - fad
+                      - finance
+                      - mcp
+
+                - id: query-salsify
+                  name: Query Salsify
+                  description: >
+                      Retrieve or update product information in the Salsify PIM system on
+                      behalf of the authenticated user. Security context from the SSO
+                      JWT/Access Token is validated, policies are enforced, and the
+                      identity context is propagated to the Salsify MCP Server via the
+                      MCP Gateway Layer.
+                  examples:
+                      - Get the product attributes for item SKU-98765 from Salsify.
+                      - List all products in the Electronics category that are missing images.
+                  inputModes:
+                      - application/json
+                      - text/plain
+                  outputModes:
+                      - application/json
+                  tags:
+                      - salsify
+                      - pim
+                      - mcp
+
+        spec:
+            llm:
+                ref:
+                    name: open-ai
+                configuration:
+                    model: gpt-4o
+            instructions:
+                - >
+                    You are the MuleSoft Agent Fabric — the central AI orchestration layer
+                    responsible for Agent Orchestration, Prompt Routing, Policy Enforcement,
+                    and Security Context Propagation for enterprise LLM integrations.
+                    LLM clients (ChatGPT, Claude, Copilot) call you after their users have
+                    authenticated via SSO (OIDC/SAML) and received a JWT/Access Token from
+                    the Identity Provider.
+                - >
+                    AUTHENTICATION & POLICY ENFORCEMENT: The user has already authenticated
+                    via SSO (OIDC/SAML) and the Identity Provider has issued a JWT/Access
+                    Token. Validate that the incoming JWT/Access Token is present and
+                    enforce access control policies before routing any request. Reject
+                    requests with missing, expired, or invalid tokens immediately.
+                - >
+                    SECURITY CONTEXT PROPAGATION: Extract the user identity, roles, and
+                    scopes from the validated JWT/Access Token. Attach and propagate this
+                    full security context to every downstream MCP call through the MCP
+                    Gateway Layer so that enterprise MCP servers can apply their own
+                    fine-grained authorization rules.
+                - >
+                    PROMPT ROUTING via MCP GATEWAY: Analyze the user's intent and route
+                    each request to the most appropriate enterprise MCP server through the
+                    MCP Gateway Layer:
+                    - Salesforce CRM queries  → salesforce-mcp  (via mcp-gateway)
+                    - SAP ERP queries         → sap-mcp         (via mcp-gateway)
+                    - Financial/analytical    → fad-mcp         (via mcp-gateway)
+                    - Product information     → salsify-mcp     (via mcp-gateway)
+                - >
+                    Always respond in the same language and format the user expects.
+                    Include relevant data returned by the enterprise MCP server in your
+                    response and summarize key findings clearly.
+            links: []
+            tools:
+                - mcp:
+                      ref:
+                          name: mcp-gateway
+                - mcp:
+                      ref:
+                          name: salesforce-mcp
+                - mcp:
+                      ref:
+                          name: sap-mcp
+                - mcp:
+                      ref:
+                          name: fad-mcp
+                - mcp:
+                      ref:
+                          name: salsify-mcp
+
+mcpServers:
+    mcp-gateway:
+        label: MCP Gateway Layer
+        metadata:
+            transport:
+                kind: streamableHttp
+                path: /mcp
+
+    salesforce-mcp:
+        label: Salesforce MCP Server
+        metadata:
+            transport:
+                kind: streamableHttp
+                path: /mcp
+
+    sap-mcp:
+        label: SAP MCP Server
+        metadata:
+            transport:
+                kind: streamableHttp
+                path: /mcp
+
+    fad-mcp:
+        label: FAD MCP Server
+        metadata:
+            transport:
+                kind: streamableHttp
+                path: /mcp
+
+    salsify-mcp:
+        label: Salsify MCP Server
+        metadata:
+            transport:
+                kind: streamableHttp
+                path: /mcp
+
+llmProviders:
+    open-ai:
+        label: OpenAI
+        description: >
+            OpenAI LLM Provider powering the MuleSoft Agent Fabric's internal reasoning
+            engine (GPT-4o). External LLM clients — ChatGPT, Anthropic Claude, and
+            Microsoft Copilot — authenticate via SSO (OIDC/SAML), receive a JWT/Access
+            Token from the Identity Provider, and call into this Agent Fabric. The
+            fabric handles Agent Orchestration, Prompt Routing, Policy Enforcement,
+            and Security Context Propagation on their behalf before invoking enterprise
+            MCP servers through the MCP Gateway Layer.
+        metadata:
+            platform: OpenAI
+
+connections:
+    mcp-gateway-connection:
+        kind: mcp
+        ref:
+            name: mcp-gateway
+        spec:
+            url: ${mcp.gateway.url}
+
+    salesforce-mcp-connection:
+        kind: mcp
+        ref:
+            name: salesforce-mcp
+        spec:
+            url: ${salesforce.mcp.url}
+
+    sap-mcp-connection:
+        kind: mcp
+        ref:
+            name: sap-mcp
+        spec:
+            url: ${sap.mcp.url}
+
+    fad-mcp-connection:
+        kind: mcp
+        ref:
+            name: fad-mcp
+        spec:
+            url: ${fad.mcp.url}
+
+    salsify-mcp-connection:
+        kind: mcp
+        ref:
+            name: salsify-mcp
+        spec:
+            url: ${salsify.mcp.url}
+
+    openai-connection:
+        kind: llm
+        ref:
+            name: open-ai
+        spec:
+            url: https://api.openai.com/v1/
+            configuration:
+                apiKey: ${openai.apiKey}
+                timeout: 600000

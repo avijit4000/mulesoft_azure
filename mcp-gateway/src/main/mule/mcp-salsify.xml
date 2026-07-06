@@ -1,0 +1,258 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+          http://www.mulesoft.org/schema/mule/core
+              https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+          http://www.mulesoft.org/schema/mule/http
+              https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+          http://www.mulesoft.org/schema/mule/ee/core
+              https://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- =================================================================
+         SALSIFY MCP SERVER
+         Handles Model Context Protocol requests for product information
+         management (query products, get details, update attributes).
+         ================================================================= -->
+
+    <flow name="salsify-mcp-listener-flow" doc:id="salsify-mcp-listener-flow">
+        
+        <http:listener
+            config-ref="salsify-mcp-listener-config"
+            path="/mcp"
+            allowedMethods="POST"
+            doc:name="Salsify MCP Listener"
+            doc:id="salsify-mcp-listener">
+            <http:response statusCode="#[vars.httpStatus default 200]" />
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[output application/json --- vars.errorPayload default {}]]]></http:body>
+            </http:error-response>
+        </http:listener>
+
+        <logger
+            level="INFO"
+            message="#['[Salsify MCP] Inbound request | tool=' ++ (payload.params.name default 'unknown') ++ ' | user=' ++ (attributes.headers['x-user-email'] default 'unknown')]"
+            doc:name="Log Inbound Request"
+            doc:id="salsify-log-inbound" />
+
+        <ee:transform doc:name="Extract Security Context" doc:id="salsify-extract-sec-ctx">
+            <ee:variables>
+                <ee:set-variable variableName="userEmail"><![CDATA[#[attributes.headers['x-user-email'] default '']]]></ee:set-variable>
+                <ee:set-variable variableName="userRoles"><![CDATA[%dw 2.0
+output application/java
+---
+(attributes.headers['x-user-roles'] default "[]") as String | read("application/json")]]></ee:set-variable>
+                <ee:set-variable variableName="correlationId"><![CDATA[#[correlationId]]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <choice doc:name="Route by Tool Name" doc:id="salsify-route-tool">
+            <when expression="#[payload.params.name == 'salsify-query-products']">
+                <flow-ref name="salsify-query-products-tool" doc:name="Query Products" doc:id="salsify-ref-query" />
+            </when>
+            <when expression="#[payload.params.name == 'salsify-get-product-details']">
+                <flow-ref name="salsify-get-product-details-tool" doc:name="Get Details" doc:id="salsify-ref-details" />
+            </when>
+            <when expression="#[payload.params.name == 'salsify-update-product']">
+                <flow-ref name="salsify-update-product-tool" doc:name="Update Product" doc:id="salsify-ref-update" />
+            </when>
+            <when expression="#[payload.params.name == 'salsify-get-assets']">
+                <flow-ref name="salsify-get-assets-tool" doc:name="Get Assets" doc:id="salsify-ref-assets" />
+            </when>
+            <otherwise>
+                <ee:transform doc:name="Build 400 Unknown Tool" doc:id="salsify-build-400">
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": false,
+    "error": {
+        "code": "UNKNOWN_TOOL",
+        "message": "Unknown Salsify MCP tool: " ++ (payload.params.name default 'unknown'),
+        "user": vars.userEmail
+    },
+    "meta": {
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+                </ee:transform>
+            </otherwise>
+        </choice>
+
+        <logger
+            level="INFO"
+            message="#['[Salsify MCP] Response sent | user=' ++ vars.userEmail ++ ' | tool=' ++ (payload.params.name default 'unknown')]"
+            doc:name="Log Response"
+            doc:id="salsify-log-response" />
+
+    </flow>
+
+    <!-- Query Products -->
+    <sub-flow name="salsify-query-products-tool" doc:id="salsify-query-products">
+        <ee:transform doc:name="Build Response" doc:id="salsify-build-query-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "products": [
+            {
+                "productId": "PROD-LED-001",
+                "name": "LED Light Bulb A19",
+                "category": "Lighting",
+                "sku": "LB-LED-A19-60W",
+                "status": "Active"
+            },
+            {
+                "productId": "PROD-LED-002",
+                "name": "LED Light Bulb A21",
+                "category": "Lighting",
+                "sku": "LB-LED-A21-75W",
+                "status": "Active"
+            }
+        ],
+        "totalRecords": 2
+    },
+    "meta": {
+        "executionTimeMs": 145,
+        "recordsReturned": 2,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- Get Product Details -->
+    <sub-flow name="salsify-get-product-details-tool" doc:id="salsify-get-details">
+        <ee:transform doc:name="Build Response" doc:id="salsify-build-details-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "product": {
+            "productId": "PROD-LED-001",
+            "name": "LED Light Bulb A19",
+            "description": "Energy-efficient LED light bulb with 25,000 hour lifespan",
+            "category": "Lighting",
+            "sku": "LB-LED-A19-60W",
+            "basePrice": 8.99,
+            "currency": "USD",
+            "wattage": 9,
+            "colorTemperature": "2700K",
+            "dimmable": true,
+            "warranty": "3 years",
+            "status": "Active"
+        }
+    },
+    "meta": {
+        "executionTimeMs": 98,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- Update Product (requires Salsify.Write role) -->
+    <sub-flow name="salsify-update-product-tool" doc:id="salsify-update-product">
+        <choice doc:name="Check Write Permission" doc:id="salsify-check-write">
+            <when expression="#[not (vars.userRoles contains 'Salsify.Write')]">
+                <ee:transform doc:name="Build 403" doc:id="salsify-build-403">
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": false,
+    "error": {
+        "code": "FORBIDDEN",
+        "message": "User does not have permission to update Salsify products. Required role: Salsify.Write",
+        "user": vars.userEmail
+    },
+    "meta": {
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[403]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <raise-error type="SALSIFY:FORBIDDEN" />
+            </when>
+        </choice>
+
+        <ee:transform doc:name="Build Response" doc:id="salsify-build-update-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "productId": "PROD-LED-001",
+        "updated": true,
+        "message": "Product attributes updated successfully"
+    },
+    "meta": {
+        "executionTimeMs": 267,
+        "recordsReturned": 1,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- Get Product Assets -->
+    <sub-flow name="salsify-get-assets-tool" doc:id="salsify-get-assets">
+        <ee:transform doc:name="Build Response" doc:id="salsify-build-assets-resp">
+            <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "success": true,
+    "data": {
+        "assets": [
+            {
+                "assetId": "IMG-PROD-LED-001-01",
+                "type": "image",
+                "url": "https://cdn.example.com/products/LED-001-main.jpg",
+                "title": "Product Main Image"
+            },
+            {
+                "assetId": "IMG-PROD-LED-001-02",
+                "type": "image",
+                "url": "https://cdn.example.com/products/LED-001-side.jpg",
+                "title": "Product Side View"
+            },
+            {
+                "assetId": "DOC-PROD-LED-001-01",
+                "type": "document",
+                "url": "https://cdn.example.com/products/LED-001-specs.pdf",
+                "title": "Technical Specifications"
+            }
+        ],
+        "totalAssets": 3
+    },
+    "meta": {
+        "executionTimeMs": 156,
+        "recordsReturned": 3,
+        "user": vars.userEmail,
+        "timestamp": now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+        "correlationId": vars.correlationId
+    }
+}]]></ee:set-payload>
+        </ee:transform>
+    </sub-flow>
+
+</mule>

@@ -1,0 +1,23 @@
+# =============================================================================
+# Flex Gateway — Agent Fabric API Instance
+# =============================================================================
+# Registers the MuleSoft Agent Fabric as an API instance on Flex Gateway.
+# All inbound traffic on port 8081 at /agent-fabric is forwarded to the
+# Agent Fabric broker running upstream.
+#
+# Reference: https://docs.mulesoft.com/gateway/latest/flex-local-configuration-reference-guide
+# =============================================================================
+
+apiVersion: gateway.mulesoft.com/v1alpha1
+kind: ApiInstance
+metadata:
+  name: agent-fabric-api
+  namespace: flex-gateway
+spec:
+  address: http://0.0.0.0:8081
+  services:
+    upstream:
+      address: http://mulesoft-agent-fabric:8081
+      routes:
+        - config:
+            destinationPath: /agent-fabric

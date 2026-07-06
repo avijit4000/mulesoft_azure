@@ -1,0 +1,73 @@
+# =============================================================================
+# Flex Gateway — JWT Validation Policy Binding (Azure AD)
+# =============================================================================
+# Binds the JWT Validation policy to the agent-fabric-api ApiInstance.
+# Every request must carry a valid Azure AD Bearer token. The policy:
+#   1. Fetches the Azure AD JWKS and verifies the RS256 signature.
+#   2. Validates issuer, audience, and token expiry claims.
+#   3. Extracts Azure AD claims and forwards them as X-User-* headers
+#      so the Agent Fabric and all downstream MCP servers receive full
+#      user identity context without re-validating the token.
+#
+# Reference: https://docs.mulesoft.com/gateway/latest/policies-included-jwt-validation
+# =============================================================================
+
+apiVersion: gateway.mulesoft.com/v1alpha1
+kind: PolicyBinding
+metadata:
+  name: jwt-azure-ad-validation
+  namespace: flex-gateway
+spec:
+  targetRef:
+    name: agent-fabric-api
+  policyRef:
+    name: jwt-validation
+    namespace: flex-gateway
+  config:
+    # -------------------------------------------------------------------------
+    # JWKS — Azure AD RS256 public key endpoint
+    # Set via env var or Kubernetes secret at deploy time.
+    # Format: https://login.microsoftonline.com/{tenantId}/discovery/v2.0/keys
+    # -------------------------------------------------------------------------
+    jwksUrl: AZURE_AD_JWKS_URI
+    jwtKeyOrigin: JWKS
+    jwksServiceTimeToLive: 3600
+    jwksServiceConnectionTimeout: 10000
+
+    # -------------------------------------------------------------------------
+    # Claim validations
+    # -------------------------------------------------------------------------
+    validateTokenExpiry: true
+    clockSkewInSeconds: 60
+
+    validateIssuer: true
+    mandatoryIssuerClaims: AZURE_AD_ISSUER
+    # e.g. https://login.microsoftonline.com/{tenantId}/v2.0
+
+    validateAudience: true
+    mandatoryAudienceClaims: AZURE_AD_AUDIENCE
+    # e.g. api://{clientId}
+
+    # -------------------------------------------------------------------------
+    # Security context header propagation
+    # Claims extracted from the validated JWT are injected as HTTP headers.
+    # The Agent Fabric broker and downstream MCP servers consume these headers
+    # to enforce fine-grained data-access policies per user.
+    # -------------------------------------------------------------------------
+    claimsToHeaders:
+      - claim: oid
+        header: X-User-OID
+      - claim: sub
+        header: X-User-Subject
+      - claim: name
+        header: X-User-Name
+      - claim: preferred_username
+        header: X-User-Email
+      - claim: roles
+        header: X-User-Roles
+      - claim: scp
+        header: X-User-Scopes
+      - claim: tid
+        header: X-Azure-Tenant-ID
+
+  order: 1

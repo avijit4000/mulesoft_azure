@@ -1,0 +1,266 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+          http://www.mulesoft.org/schema/mule/core
+              https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+          http://www.mulesoft.org/schema/mule/http
+              https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+          http://www.mulesoft.org/schema/mule/ee/core
+              https://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- =================================================================
+         GLOBAL ERROR HANDLER
+         Catches all errors raised in the MCP Gateway and returns a
+         structured JSON error response with the appropriate HTTP status.
+
+         Error namespace: MCP-GW
+           MCP-GW:UNAUTHORIZED  → 401  (missing / expired JWT)
+           MCP-GW:FORBIDDEN     → 403  (insufficient roles / scopes)
+           MCP-GW:BAD_REQUEST   → 400  (unresolvable MCP tool target)
+           HTTP:CONNECTIVITY    → 502  (upstream MCP server unreachable)
+           HTTP:TIMEOUT         → 504  (upstream MCP server timed out)
+           EXPRESSION           → 500  (DataWeave evaluation error)
+           ANY                  → 500  (catch-all)
+         ================================================================= -->
+    <error-handler name="mcp-gateway-global-error-handler" doc:id="global-err-handler">
+
+        <!-- ── 401 Unauthorized ──────────────────────────────────────── -->
+        <on-error-propagate
+            type="MCP-GW:UNAUTHORIZED"
+            enableNotifications="false"
+            logException="false"
+            doc:name="Handle 401 Unauthorized"
+            doc:id="handle-401">
+            <ee:transform doc:name="Set 401 Response" doc:id="set-401-resp">
+                <ee:variables>
+                    <ee:set-variable variableName="httpStatus"><![CDATA[401]]></ee:set-variable>
+                    <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "unauthorized",
+    "error_description": error.description default "Authentication required. Provide a valid Azure AD Bearer token.",
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                </ee:variables>
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+vars.errorPayload]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger
+                level="WARN"
+                message="#['[MCP-GW][ERROR] 401 Unauthorized | ' ++ (error.description default '') ++ ' | correlationId=' ++ correlationId]"
+                doc:name="Log 401"
+                doc:id="log-401" />
+        </on-error-propagate>
+
+        <!-- ── 403 Forbidden ─────────────────────────────────────────── -->
+        <on-error-propagate
+            type="MCP-GW:FORBIDDEN"
+            enableNotifications="false"
+            logException="false"
+            doc:name="Handle 403 Forbidden"
+            doc:id="handle-403">
+            <ee:transform doc:name="Set 403 Response" doc:id="set-403-resp">
+                <ee:variables>
+                    <ee:set-variable variableName="httpStatus"><![CDATA[403]]></ee:set-variable>
+                    <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "forbidden",
+    "error_description": error.description default "Access denied. Insufficient roles or scopes.",
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                </ee:variables>
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+vars.errorPayload]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger
+                level="WARN"
+                message="#['[MCP-GW][ERROR] 403 Forbidden | ' ++ (error.description default '') ++ ' | correlationId=' ++ correlationId]"
+                doc:name="Log 403"
+                doc:id="log-403" />
+        </on-error-propagate>
+
+        <!-- ── 400 Bad Request ───────────────────────────────────────── -->
+        <on-error-propagate
+            type="MCP-GW:BAD_REQUEST"
+            enableNotifications="false"
+            logException="false"
+            doc:name="Handle 400 Bad Request"
+            doc:id="handle-400">
+            <ee:transform doc:name="Set 400 Response" doc:id="set-400-resp">
+                <ee:variables>
+                    <ee:set-variable variableName="httpStatus"><![CDATA[400]]></ee:set-variable>
+                    <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "bad_request",
+    "error_description": error.description default "Invalid MCP request.",
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                </ee:variables>
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+vars.errorPayload]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger
+                level="WARN"
+                message="#['[MCP-GW][ERROR] 400 Bad Request | ' ++ (error.description default '') ++ ' | correlationId=' ++ correlationId]"
+                doc:name="Log 400"
+                doc:id="log-400" />
+        </on-error-propagate>
+
+        <!-- ── 502 Bad Gateway (upstream MCP connectivity failure) ───── -->
+        <on-error-propagate
+            type="HTTP:CONNECTIVITY"
+            enableNotifications="true"
+            logException="true"
+            doc:name="Handle 502 Connectivity"
+            doc:id="handle-502">
+            <ee:transform doc:name="Set 502 Response" doc:id="set-502-resp">
+                <ee:variables>
+                    <ee:set-variable variableName="httpStatus"><![CDATA[502]]></ee:set-variable>
+                    <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "bad_gateway",
+    "error_description": "Upstream MCP server is unreachable. Please retry later.",
+    "target": vars.mcpTarget default "unknown",
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                </ee:variables>
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+vars.errorPayload]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger
+                level="ERROR"
+                message="#['[MCP-GW][ERROR] 502 Upstream connectivity failure | target=' ++ (vars.mcpTarget default 'unknown') ++ ' | correlationId=' ++ correlationId]"
+                doc:name="Log 502"
+                doc:id="log-502" />
+        </on-error-propagate>
+
+        <!-- ── 504 Gateway Timeout ───────────────────────────────────── -->
+        <on-error-propagate
+            type="HTTP:TIMEOUT"
+            enableNotifications="true"
+            logException="false"
+            doc:name="Handle 504 Timeout"
+            doc:id="handle-504">
+            <ee:transform doc:name="Set 504 Response" doc:id="set-504-resp">
+                <ee:variables>
+                    <ee:set-variable variableName="httpStatus"><![CDATA[504]]></ee:set-variable>
+                    <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "gateway_timeout",
+    "error_description": "Upstream MCP server did not respond in time. Please retry.",
+    "target": vars.mcpTarget default "unknown",
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                </ee:variables>
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+vars.errorPayload]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger
+                level="ERROR"
+                message="#['[MCP-GW][ERROR] 504 Timeout | target=' ++ (vars.mcpTarget default 'unknown') ++ ' | correlationId=' ++ correlationId]"
+                doc:name="Log 504"
+                doc:id="log-504" />
+        </on-error-propagate>
+
+        <!-- ── 500 DataWeave / Expression Error ─────────────────────── -->
+        <on-error-propagate
+            type="EXPRESSION"
+            enableNotifications="true"
+            logException="true"
+            doc:name="Handle Expression Error"
+            doc:id="handle-expression">
+            <ee:transform doc:name="Set 500 Expression Response" doc:id="set-500-expr-resp">
+                <ee:variables>
+                    <ee:set-variable variableName="httpStatus"><![CDATA[500]]></ee:set-variable>
+                    <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "internal_server_error",
+    "error_description": "A DataWeave transformation error occurred.",
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                </ee:variables>
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+vars.errorPayload]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger
+                level="ERROR"
+                message="#['[MCP-GW][ERROR] 500 Expression error | ' ++ (error.description default '') ++ ' | correlationId=' ++ correlationId]"
+                doc:name="Log 500 Expression"
+                doc:id="log-500-expr" />
+        </on-error-propagate>
+
+        <!-- ── 500 Catch-All ─────────────────────────────────────────── -->
+        <on-error-propagate
+            type="ANY"
+            enableNotifications="true"
+            logException="true"
+            doc:name="Handle Any Error"
+            doc:id="handle-any">
+            <ee:transform doc:name="Set 500 Response" doc:id="set-500-resp">
+                <ee:variables>
+                    <ee:set-variable variableName="httpStatus"><![CDATA[500]]></ee:set-variable>
+                    <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "internal_server_error",
+    "error_description": "An unexpected error occurred in the MCP Gateway.",
+    "errorType": error.errorType.identifier default "UNKNOWN",
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                </ee:variables>
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+vars.errorPayload]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger
+                level="ERROR"
+                message="#['[MCP-GW][ERROR] 500 Unexpected error | type=' ++ (error.errorType.identifier default 'UNKNOWN') ++ ' | ' ++ (error.description default '') ++ ' | correlationId=' ++ correlationId]"
+                doc:name="Log 500 Any"
+                doc:id="log-500-any" />
+        </on-error-propagate>
+
+    </error-handler>
+
+</mule>

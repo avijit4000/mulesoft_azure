@@ -1,0 +1,438 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+          http://www.mulesoft.org/schema/mule/core
+              https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+          http://www.mulesoft.org/schema/mule/http
+              https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+          http://www.mulesoft.org/schema/mule/ee/core
+              https://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- =================================================================
+         FLOW: mcp-gateway-main-flow
+         Entry point for all MCP tool-call requests from the Agent Fabric.
+
+         Request lifecycle:
+           1. HTTP Listener receives the MCP request (+Bearer JWT header).
+           2. JWT validation sub-flow extracts and verifies the token.
+           3. Security context (user identity, roles, scopes) is stored
+              as Mule flow variables.
+           4. Data-access approval sub-flow checks if the user's roles
+              allow the requested MCP tool / data domain.
+           5. MCP router sub-flow dispatches the call to the correct
+              backend MCP server (Salesforce / SAP / FAD / Salsify).
+           6. The MCP response is returned to the Agent Fabric.
+         ================================================================= -->
+    <flow name="mcp-gateway-main-flow" doc:id="mcp-gw-main">
+
+        <!-- ── 1. Inbound HTTP Listener ─────────────────────────────── -->
+        <http:listener
+            config-ref="mcp-gateway-listener-config"
+            path="/mcp"
+            allowedMethods="POST"
+            doc:name="MCP Listener"
+            doc:id="mcp-listener">
+            <http:response statusCode="#[vars.httpStatus default 200]" />
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[output application/json --- vars.errorPayload default {}]]]></http:body>
+            </http:error-response>
+        </http:listener>
+
+        <!-- ── 2. Log inbound MCP request ───────────────────────────── -->
+        <logger
+            level="INFO"
+            message="#['[MCP-GW] Inbound request | method=' ++ attributes.method ++ ' | path=' ++ attributes.requestPath ++ ' | correlationId=' ++ correlationId]"
+            doc:name="Log Inbound Request"
+            doc:id="log-inbound" />
+
+        <!-- ── 3. JWT Validation ─────────────────────────────────────── -->
+        <flow-ref name="jwt-validation-sub-flow" doc:name="Validate JWT" doc:id="ref-jwt-val" />
+
+        <!-- ── 4. Data-Access Approval Check ────────────────────────── -->
+        <flow-ref name="data-access-approval-sub-flow" doc:name="Approve Data Access" doc:id="ref-approval" />
+
+        <!-- ── 5. MCP Request Router ─────────────────────────────────── -->
+        <flow-ref name="mcp-router-sub-flow" doc:name="Route MCP Request" doc:id="ref-router" />
+
+        <!-- ── 6. Log outbound response ─────────────────────────────── -->
+        <logger
+            level="INFO"
+            message="#['[MCP-GW] Response dispatched | target=' ++ (vars.mcpTarget default 'unknown') ++ ' | user=' ++ (vars.userEmail default 'unknown') ++ ' | correlationId=' ++ correlationId]"
+            doc:name="Log Response"
+            doc:id="log-response" />
+
+    </flow>
+
+    <!-- =================================================================
+         SUB-FLOW: jwt-validation-sub-flow
+         Validates the Azure AD Bearer JWT that arrives via the
+         Authorization header. Since Flex Gateway already validates the
+         signature and mandatory claims, this sub-flow:
+           • Confirms the Authorization header is present (defence-in-depth).
+           • Decodes the JWT payload (Base64) without re-verifying the
+             signature — Flex Gateway has already done that.
+           • Stores user identity claims as flow variables for downstream
+             security-context propagation.
+         ================================================================= -->
+    <sub-flow name="jwt-validation-sub-flow" doc:id="jwt-val-sf">
+
+        <!-- Check Authorization header is present -->
+        <choice doc:name="Authorization Header Present?" doc:id="auth-header-check">
+            <when expression="#[attributes.headers['authorization'] == null or attributes.headers['authorization'] == '']">
+                <ee:transform doc:name="Build 401 Error" doc:id="build-401">
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[401]]></ee:set-variable>
+                        <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "unauthorized",
+    "error_description": "Authorization header is missing. Provide a valid Azure AD Bearer token.",
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <raise-error type="MCP-GW:UNAUTHORIZED" description="Missing Authorization header" doc:name="Raise 401" doc:id="raise-401" />
+            </when>
+        </choice>
+
+        <!-- Extract raw JWT (strip "Bearer " prefix) -->
+        <ee:transform doc:name="Extract JWT Token" doc:id="extract-jwt">
+            <ee:variables>
+                <ee:set-variable variableName="rawJwt"><![CDATA[%dw 2.0
+output application/java
+var authHeader = attributes.headers['authorization'] default ""
+---
+if (authHeader startsWith "Bearer ")
+    authHeader[7 to -1]
+else
+    authHeader]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <!-- Decode JWT payload (Base64url → JSON) without signature check.
+             Flex Gateway has already verified the signature upstream.      -->
+        <ee:transform doc:name="Decode JWT Claims" doc:id="decode-jwt">
+            <ee:variables>
+                <ee:set-variable variableName="jwtClaims"><![CDATA[%dw 2.0
+import fromBase64 from dw::core::Binaries
+output application/java
+var parts = vars.rawJwt splitBy "."
+var paddedPayload = do {
+    var p = parts[1] default ""
+    var mod = sizeOf(p) mod 4
+    ---
+    if (mod == 0) p
+    else if (mod == 2) p ++ "=="
+    else if (mod == 3) p ++ "="
+    else p
+}
+---
+read(fromBase64(paddedPayload) as String, "application/json")]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <!-- Store individual identity claims as typed flow variables -->
+        <ee:transform doc:name="Store Security Context Variables" doc:id="store-sec-ctx">
+            <ee:variables>
+                <ee:set-variable variableName="userOid"><![CDATA[%dw 2.0
+output application/java
+---
+vars.jwtClaims.oid default ""]]></ee:set-variable>
+                <ee:set-variable variableName="userSub"><![CDATA[%dw 2.0
+output application/java
+---
+vars.jwtClaims.sub default ""]]></ee:set-variable>
+                <ee:set-variable variableName="userEmail"><![CDATA[%dw 2.0
+output application/java
+---
+vars.jwtClaims.preferred_username default vars.jwtClaims.upn default ""]]></ee:set-variable>
+                <ee:set-variable variableName="userName"><![CDATA[%dw 2.0
+output application/java
+---
+vars.jwtClaims.name default ""]]></ee:set-variable>
+                <ee:set-variable variableName="userRoles"><![CDATA[%dw 2.0
+output application/java
+---
+vars.jwtClaims.roles default []]]></ee:set-variable>
+                <ee:set-variable variableName="userScopes"><![CDATA[%dw 2.0
+output application/java
+---
+(vars.jwtClaims.scp default "") splitBy " "]]></ee:set-variable>
+                <ee:set-variable variableName="tenantId"><![CDATA[%dw 2.0
+output application/java
+---
+vars.jwtClaims.tid default ""]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <logger
+            level="DEBUG"
+            message="#['[MCP-GW][JWT] Claims extracted | user=' ++ vars.userEmail ++ ' | roles=' ++ write(vars.userRoles, 'application/json') ++ ' | scopes=' ++ write(vars.userScopes, 'application/json')]"
+            doc:name="Log JWT Claims"
+            doc:id="log-jwt-claims" />
+
+    </sub-flow>
+
+    <!-- =================================================================
+         SUB-FLOW: data-access-approval-sub-flow
+         Determines whether the authenticated user is authorised to access
+         the data domain implied by the MCP tool-call request.
+
+         Approval rules (extend as needed):
+           • salesforce-* tools require role  "Salesforce.Read" or "Salesforce.Write"
+           • sap-*        tools require role  "SAP.Read"        or "SAP.Write"
+           • fad-*        tools require role  "FAD.Read"
+           • salsify-*    tools require role  "Salsify.Read"    or "Salsify.Write"
+           • Scope "AgentFabric.Read" is a baseline requirement for all calls.
+         ================================================================= -->
+    <sub-flow name="data-access-approval-sub-flow" doc:id="approval-sf">
+
+        <!-- Parse the incoming MCP JSON body to get the tool name -->
+        <ee:transform doc:name="Extract MCP Tool Name" doc:id="extract-tool">
+            <ee:variables>
+                <ee:set-variable variableName="mcpToolName"><![CDATA[%dw 2.0
+output application/java
+var body = payload
+---
+body.params.name default body.method default "unknown"]]></ee:set-variable>
+                <ee:set-variable variableName="mcpTarget"><![CDATA[%dw 2.0
+output application/java
+var tool = (payload.params.name default payload.method default "unknown") as String
+---
+if (tool startsWith "salesforce") "salesforce"
+else if (tool startsWith "sap")   "sap"
+else if (tool startsWith "fad")   "fad"
+else if (tool startsWith "salsify") "salsify"
+else "unknown"]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <!-- Baseline scope check — every caller must have AgentFabric.Read -->
+        <choice doc:name="Baseline Scope Check" doc:id="baseline-scope-check">
+            <when expression="#[not (vars.userScopes contains 'AgentFabric.Read')]">
+                <ee:transform doc:name="Build 403 Forbidden" doc:id="build-403-scope">
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[403]]></ee:set-variable>
+                        <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "forbidden",
+    "error_description": "Token is missing the required scope: AgentFabric.Read",
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <raise-error type="MCP-GW:FORBIDDEN" description="Missing required scope AgentFabric.Read" doc:name="Raise 403 Scope" doc:id="raise-403-scope" />
+            </when>
+        </choice>
+
+        <!-- Domain-specific role / scope approval -->
+        <choice doc:name="Domain Access Approval" doc:id="domain-approval">
+
+            <!-- Salesforce domain -->
+            <when expression="#[vars.mcpTarget == 'salesforce']">
+                <choice doc:name="Salesforce Role Check" doc:id="sf-role-check">
+                    <when expression="#[not ((vars.userRoles contains 'Salesforce.Read') or (vars.userRoles contains 'Salesforce.Write'))]">
+                        <ee:transform doc:name="Build 403 Salesforce" doc:id="build-403-sf">
+                            <ee:variables>
+                                <ee:set-variable variableName="httpStatus"><![CDATA[403]]></ee:set-variable>
+                                <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "forbidden",
+    "error_description": "User is not authorised to access Salesforce data. Required role: Salesforce.Read or Salesforce.Write",
+    "user": vars.userEmail,
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                            </ee:variables>
+                        </ee:transform>
+                        <raise-error type="MCP-GW:FORBIDDEN" description="User not authorised for Salesforce" doc:name="Raise 403 SF" doc:id="raise-403-sf" />
+                    </when>
+                </choice>
+            </when>
+
+            <!-- SAP domain -->
+            <when expression="#[vars.mcpTarget == 'sap']">
+                <choice doc:name="SAP Role Check" doc:id="sap-role-check">
+                    <when expression="#[not ((vars.userRoles contains 'SAP.Read') or (vars.userRoles contains 'SAP.Write'))]">
+                        <ee:transform doc:name="Build 403 SAP" doc:id="build-403-sap">
+                            <ee:variables>
+                                <ee:set-variable variableName="httpStatus"><![CDATA[403]]></ee:set-variable>
+                                <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "forbidden",
+    "error_description": "User is not authorised to access SAP data. Required role: SAP.Read or SAP.Write",
+    "user": vars.userEmail,
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                            </ee:variables>
+                        </ee:transform>
+                        <raise-error type="MCP-GW:FORBIDDEN" description="User not authorised for SAP" doc:name="Raise 403 SAP" doc:id="raise-403-sap" />
+                    </when>
+                </choice>
+            </when>
+
+            <!-- FAD domain -->
+            <when expression="#[vars.mcpTarget == 'fad']">
+                <choice doc:name="FAD Role Check" doc:id="fad-role-check">
+                    <when expression="#[not (vars.userRoles contains 'FAD.Read')]">
+                        <ee:transform doc:name="Build 403 FAD" doc:id="build-403-fad">
+                            <ee:variables>
+                                <ee:set-variable variableName="httpStatus"><![CDATA[403]]></ee:set-variable>
+                                <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "forbidden",
+    "error_description": "User is not authorised to access FAD financial data. Required role: FAD.Read",
+    "user": vars.userEmail,
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                            </ee:variables>
+                        </ee:transform>
+                        <raise-error type="MCP-GW:FORBIDDEN" description="User not authorised for FAD" doc:name="Raise 403 FAD" doc:id="raise-403-fad" />
+                    </when>
+                </choice>
+            </when>
+
+            <!-- Salsify domain -->
+            <when expression="#[vars.mcpTarget == 'salsify']">
+                <choice doc:name="Salsify Role Check" doc:id="salsify-role-check">
+                    <when expression="#[not ((vars.userRoles contains 'Salsify.Read') or (vars.userRoles contains 'Salsify.Write'))]">
+                        <ee:transform doc:name="Build 403 Salsify" doc:id="build-403-salsify">
+                            <ee:variables>
+                                <ee:set-variable variableName="httpStatus"><![CDATA[403]]></ee:set-variable>
+                                <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "forbidden",
+    "error_description": "User is not authorised to access Salsify product data. Required role: Salsify.Read or Salsify.Write",
+    "user": vars.userEmail,
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                            </ee:variables>
+                        </ee:transform>
+                        <raise-error type="MCP-GW:FORBIDDEN" description="User not authorised for Salsify" doc:name="Raise 403 Salsify" doc:id="raise-403-salsify" />
+                    </when>
+                </choice>
+            </when>
+
+            <!-- Unknown / unresolved tool target -->
+            <otherwise>
+                <ee:transform doc:name="Build 400 Unknown Target" doc:id="build-400-unknown">
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[400]]></ee:set-variable>
+                        <ee:set-variable variableName="errorPayload"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    "error": "bad_request",
+    "error_description": "Cannot resolve MCP target for tool: " ++ vars.mcpToolName,
+    "correlationId": correlationId
+}]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <raise-error type="MCP-GW:BAD_REQUEST" description="Cannot resolve MCP target" doc:name="Raise 400 Unknown" doc:id="raise-400-unknown" />
+            </otherwise>
+
+        </choice>
+
+        <logger
+            level="INFO"
+            message="#['[MCP-GW][APPROVAL] Access approved | user=' ++ vars.userEmail ++ ' | target=' ++ vars.mcpTarget ++ ' | tool=' ++ vars.mcpToolName]"
+            doc:name="Log Approval Granted"
+            doc:id="log-approval" />
+
+    </sub-flow>
+
+    <!-- =================================================================
+         SUB-FLOW: mcp-router-sub-flow
+         Adds X-User-* security-context headers to the outbound MCP
+         request and dispatches to the correct backend MCP server.
+         ================================================================= -->
+    <sub-flow name="mcp-router-sub-flow" doc:id="mcp-router-sf">
+
+        <!-- Build the outbound security-context headers DataWeave object -->
+        <ee:transform doc:name="Build Security Context Headers" doc:id="build-sec-headers">
+            <ee:variables>
+                <ee:set-variable variableName="securityContextHeaders"><![CDATA[%dw 2.0
+output application/java
+---
+{
+    "X-User-OID"        : vars.userOid,
+    "X-User-Subject"    : vars.userSub,
+    "X-User-Email"      : vars.userEmail,
+    "X-User-Name"       : vars.userName,
+    "X-User-Roles"      : write(vars.userRoles, "application/json"),
+    "X-User-Scopes"     : vars.userScopes joinBy " ",
+    "X-Azure-Tenant-ID" : vars.tenantId,
+    "X-Correlation-ID"  : correlationId
+}]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <!-- Route to backend based on resolved target -->
+        <choice doc:name="Route to Backend MCP Server" doc:id="route-backend">
+
+            <!-- ── Salesforce MCP ───────────────────────────────────── -->
+            <when expression="#[vars.mcpTarget == 'salesforce']">
+                <http:request
+                    method="POST"
+                    config-ref="salesforce-mcp-request-config"
+                    path="/mcp"
+                    doc:name="Call Salesforce MCP"
+                    doc:id="call-sf-mcp">
+                    <http:headers><![CDATA[#[vars.securityContextHeaders]]]></http:headers>
+                </http:request>
+            </when>
+
+            <!-- ── SAP MCP ─────────────────────────────────────────── -->
+            <when expression="#[vars.mcpTarget == 'sap']">
+                <http:request
+                    method="POST"
+                    config-ref="sap-mcp-request-config"
+                    path="/mcp"
+                    doc:name="Call SAP MCP"
+                    doc:id="call-sap-mcp">
+                    <http:headers><![CDATA[#[vars.securityContextHeaders]]]></http:headers>
+                </http:request>
+            </when>
+
+            <!-- ── FAD MCP ─────────────────────────────────────────── -->
+            <when expression="#[vars.mcpTarget == 'fad']">
+                <http:request
+                    method="POST"
+                    config-ref="fad-mcp-request-config"
+                    path="/mcp"
+                    doc:name="Call FAD MCP"
+                    doc:id="call-fad-mcp">
+                    <http:headers><![CDATA[#[vars.securityContextHeaders]]]></http:headers>
+                </http:request>
+            </when>
+
+            <!-- ── Salsify MCP ─────────────────────────────────────── -->
+            <when expression="#[vars.mcpTarget == 'salsify']">
+                <http:request
+                    method="POST"
+                    config-ref="salsify-mcp-request-config"
+                    path="/mcp"
+                    doc:name="Call Salsify MCP"
+                    doc:id="call-salsify-mcp">
+                    <http:headers><![CDATA[#[vars.securityContextHeaders]]]></http:headers>
+                </http:request>
+            </when>
+
+        </choice>
+
+    </sub-flow>
+
+</mule>

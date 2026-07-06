@@ -1,0 +1,76 @@
+# =============================================================================
+# MCP Gateway — DEV Environment Properties
+# =============================================================================
+# Copy to config-sit.yaml / config-uat.yaml / config-prod.yaml and fill in
+# the correct values per environment. Never commit credentials to source control;
+# use Anypoint Secrets Manager or secure properties encryption for secrets.
+# =============================================================================
+# owner - Nagarro/Avijit
+# =============================================================================
+
+# ── HTTP Listener ─────────────────────────────────────────────────────────────
+http:
+  port: "8082"
+
+# ── TLS (self-signed for dev; use a CA cert in upper environments) ───────────
+tls:
+  keystore:
+    path: "keystore-dev.jks"
+    password: "changeit"
+    keyPassword: "changeit"
+
+# ── Azure AD ──────────────────────────────────────────────────────────────────
+# Replace the placeholder GUIDs with your real Azure AD tenant / app values.
+azure:
+  ad:
+    tenantId: "${AZURE_TENANT_ID}"
+    clientId: "${AZURE_CLIENT_ID}"
+    # Application ID URI registered in Azure AD for this API
+    audience: "api://${AZURE_CLIENT_ID}"
+    # Azure AD v2 token / JWKS endpoints — substitute {tenantId} at runtime
+    issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"
+    jwksUri: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/discovery/v2.0/keys"
+    # Required scope(s) — must match what you expose in the App Registration
+    scope: "AgentFabric.Read"
+
+# ── MCP Backend Servers ───────────────────────────────────────────────────────
+salesforce:
+  mcp:
+    host: "salesforce-mcp-dev.internal.example.com"
+    port: "443"
+    path: "/mcp"
+
+sap:
+  mcp:
+    host: "sap-mcp-dev.internal.example.com"
+    port: "443"
+    path: "/mcp"
+
+fad:
+  mcp:
+    host: "fad-mcp-dev.internal.example.com"
+    port: "443"
+    path: "/mcp"
+
+salsify:
+  mcp:
+    host: "salsify-mcp-dev.internal.example.com"
+    port: "443"
+    path: "/mcp"
+
+# ── Logging ───────────────────────────────────────────────────────────────────
+logging:
+  level: "DEBUG"
+
+# ── Agent Fabric (upstream broker) ───────────────────────────────────────────
+ingressgw:
+  url: "https://agent-fabric-dev.internal.example.com"
+
+mcp:
+  gateway:
+    url: "https://mcp-gateway-dev.internal.example.com"
+
+# ── OpenAI ───────────────────────────────────────────────────────────────────
+# Use Anypoint Secrets Manager for the API key in non-dev environments.
+openai:
+  apiKey: "sk-"

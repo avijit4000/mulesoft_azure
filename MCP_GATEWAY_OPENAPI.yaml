@@ -1,0 +1,327 @@
+openapi: 3.0.0
+info:
+  title: MuleSoft MCP Gateway API
+  version: 1.0.0
+  description: |
+    MuleSoft MCP Gateway REST API for Model Context Protocol (MCP) tool execution.
+    
+    This API validates Azure AD JWT tokens, enforces role-based access control, and routes
+    MCP tool calls to backend MCP servers (Salesforce, SAP, FAD, Salsify).
+    
+    Authentication:
+    - All requests require a valid Azure AD Bearer JWT token in the Authorization header
+    - Token must include AgentFabric.Read scope
+    - Domain-specific access requires additional roles (e.g., Salesforce.Read for Salesforce tools)
+
+servers:
+  - url: https://mcp-gateway-dev.internal.example.com:8082
+    description: Development Environment
+  - url: https://mcp-gateway-sit.internal.example.com:8082
+    description: System Integration Testing
+  - url: https://mcp-gateway-uat.internal.example.com:8082
+    description: User Acceptance Testing
+  - url: https://mcp-gateway-prod.internal.example.com:8082
+    description: Production Environment
+
+paths:
+  /mcp:
+    post:
+      summary: Execute MCP Tool
+      description: |
+        Executes an MCP tool request. 
+        
+        The API validates the JWT token, checks user authorization based on roles/scopes,
+        and routes the request to the appropriate backend MCP server.
+        
+        ## Authorization Rules
+        
+        **Baseline Requirement:**
+        - All users must have scope: `AgentFabric.Read`
+        
+        **Domain-Specific Requirements:**
+        - **Salesforce**: Requires `Salesforce.Read` (for queries) or `Salesforce.Write` (for modifications)
+        - **SAP**: Requires `SAP.Read` (for queries) or `SAP.Write` (for modifications)
+        - **FAD**: Requires `FAD.Read`
+        - **Salsify**: Requires `Salsify.Read` (for queries) or `Salsify.Write` (for modifications)
+        
+        ## Tool Name Format
+        
+        Tool names indicate the domain and operation:
+        - `salesforce-*`: Salesforce MCP tools
+        - `sap-*`: SAP MCP tools
+        - `fad-*`: FAD MCP tools
+        - `salsify-*`: Salsify MCP tools
+      operationId: executeMcpTool
+      tags:
+        - MCP Tools
+      security:
+        - BearerAuth: [AgentFabric.Read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpRequest'
+            examples:
+              SalesforceQuery:
+                summary: Query Salesforce Accounts
+                value:
+                  method: salesforce-query
+                  params:
+                    name: salesforce-query
+                    arguments:
+                      query: "SELECT Id, Name FROM Account LIMIT 10"
+                  jsonrpc: "2.0"
+                  id: "1"
+              
+              SalesforceCreate:
+                summary: Create Salesforce Account (requires Salesforce.Write)
+                value:
+                  method: salesforce-create
+                  params:
+                    name: salesforce-create
+                    arguments:
+                      sObject: Account
+                      fields:
+                        Name: "New Customer"
+                        BillingCity: "San Francisco"
+                  jsonrpc: "2.0"
+                  id: "2"
+              
+              SapQuery:
+                summary: Query SAP Orders
+                value:
+                  method: sap-query-orders
+                  params:
+                    name: sap-query-orders
+                    arguments: {}
+                  jsonrpc: "2.0"
+                  id: "3"
+      
+      responses:
+        "200":
+          description: Success - MCP tool executed successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpSuccessResponse'
+              examples:
+                SalesforceQueryResult:
+                  summary: Query Results
+                  value:
+                    success: true
+                    data:
+                      records:
+                        - Id: "001RM000004uC7QAU"
+                          Name: "Acme Corporation"
+                    meta:
+                      executionTimeMs: 145
+                      recordsReturned: 1
+                      user: user@example.com
+                      timestamp: "2024-07-02T10:30:00Z"
+                      correlationId: "abc-123-def"
+        
+        "400":
+          description: Bad Request - Invalid request format or unknown tool
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpErrorResponse'
+              example:
+                success: false
+                error:
+                  code: UNKNOWN_TOOL
+                  message: "Unknown MCP tool: invalid-tool-name"
+                meta:
+                  timestamp: "2024-07-02T10:30:00Z"
+                  correlationId: "abc-123-def"
+        
+        "401":
+          description: Unauthorized - Missing or invalid JWT token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpErrorResponse'
+              example:
+                error: unauthorized
+                error_description: "Authorization header is missing. Provide a valid Azure AD Bearer token."
+                correlationId: "abc-123-def"
+        
+        "403":
+          description: Forbidden - User lacks required roles/scopes for this tool
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpErrorResponse'
+              examples:
+                InsufficientRole:
+                  summary: Insufficient Role
+                  value:
+                    success: false
+                    error:
+                      code: FORBIDDEN
+                      message: "User is not authorised to access Salesforce data. Required role: Salesforce.Read or Salesforce.Write"
+                      user: user@example.com
+                    meta:
+                      timestamp: "2024-07-02T10:30:00Z"
+                      correlationId: "abc-123-def"
+        
+        "502":
+          description: Bad Gateway - Upstream MCP server unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpErrorResponse'
+              example:
+                error: bad_gateway
+                error_description: "Upstream MCP server is unreachable. Please retry later."
+                target: salesforce
+                correlationId: "abc-123-def"
+        
+        "504":
+          description: Gateway Timeout - Upstream MCP server timed out
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpErrorResponse'
+              example:
+                error: gateway_timeout
+                error_description: "Upstream MCP server did not respond in time. Please retry."
+                target: sap
+                correlationId: "abc-123-def"
+        
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpErrorResponse'
+              example:
+                error: internal_server_error
+                error_description: "An unexpected error occurred in the MCP Gateway."
+                correlationId: "abc-123-def"
+
+components:
+  schemas:
+    McpRequest:
+      type: object
+      required:
+        - method
+        - params
+      properties:
+        method:
+          type: string
+          description: MCP tool method/name
+          example: salesforce-query
+        params:
+          type: object
+          required:
+            - name
+          properties:
+            name:
+              type: string
+              description: Tool name
+              example: salesforce-query
+            arguments:
+              type: object
+              description: Tool-specific arguments
+              additionalProperties: true
+              example:
+                query: "SELECT Id FROM Account"
+        jsonrpc:
+          type: string
+          default: "2.0"
+          description: JSON-RPC version
+        id:
+          type: string
+          description: Request ID for correlation
+          example: "1"
+    
+    McpSuccessResponse:
+      type: object
+      required:
+        - success
+        - data
+        - meta
+      properties:
+        success:
+          type: boolean
+          example: true
+        data:
+          type: object
+          description: Tool-specific response data
+          additionalProperties: true
+        meta:
+          type: object
+          required:
+            - timestamp
+            - correlationId
+          properties:
+            executionTimeMs:
+              type: integer
+              description: Execution time in milliseconds
+              example: 145
+            recordsReturned:
+              type: integer
+              description: Number of records returned
+              example: 10
+            user:
+              type: string
+              description: User email
+              example: user@example.com
+            timestamp:
+              type: string
+              format: date-time
+              description: Response timestamp
+              example: "2024-07-02T10:30:00Z"
+            correlationId:
+              type: string
+              description: Correlation ID for tracing
+              example: "abc-123-def"
+    
+    McpErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          oneOf:
+            - type: string
+              description: Error code
+              example: unauthorized
+            - type: object
+              properties:
+                code:
+                  type: string
+                  example: FORBIDDEN
+                message:
+                  type: string
+                  example: "User does not have permission"
+                user:
+                  type: string
+                  example: user@example.com
+        error_description:
+          type: string
+          description: Error description
+        correlationId:
+          type: string
+          description: Correlation ID for tracing
+          example: "abc-123-def"
+        target:
+          type: string
+          description: MCP target (for 502/504 errors)
+          example: salesforce
+  
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Azure AD JWT token with AgentFabric.Read scope
+
+tags:
+  - name: MCP Tools
+    description: MCP Tool Execution Endpoints
